@@ -31,6 +31,144 @@ EOS
     return 0
 }
 
+# human readable size for logs: B / KB / MB
+fmt_size() {
+    local b="$1"
+    if [ "$b" -ge 1048576 ]; then
+        awk "BEGIN{printf \"%.1f MB\", $b/1048576}"
+    elif [ "$b" -ge 1024 ]; then
+        awk "BEGIN{printf \"%.0f KB\", $b/1024}"
+    else
+        printf '%s B' "$b"
+    fi
+}
+
+# Extract a .zip archive into $2 (returns non-zero on failure)
+extract_zip() {
+    local src="$1" dest="$2"
+    mkdir -p "$dest" || return 1
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -o -q "$src" -d "$dest"
+    elif command -v bsdtar >/dev/null 2>&1; then
+        bsdtar -xf "$src" -C "$dest"
+    elif command -v busybox >/dev/null 2>&1 && busybox unzip -v >/dev/null 2>&1; then
+        busybox unzip -o -q "$src" -d "$dest"
+    else
+        printf 'luci-app-run: error: no unzip tool found on this system\n'
+        return 1
+    fi
+}
+
+# Install every .ipk/.apk found under $1 sequentially; logs a summary.
+# Returns 0 only when packages were found and none failed/were skipped.
+# 复核层:apk 事务可能因收尾告警(脚本、索引、锁)返回非 0 但包已真实写入。
+# 从文件名反推 名称+版本 对,要求 /lib/apk/db/installed 中 P: 与 V: 精确命中才判成功。
+apk_verify_installed() {
+    _nm=$(basename "$1" .apk)
+    [ -r /lib/apk/db/installed ] || return 1
+    _acc=""
+    while [ "$_nm" != "${_nm%-*}" ]; do
+        _seg="${_nm##*-}"
+        _nm="${_nm%-*}"
+        [ -n "$_acc" ] && _cand="$_seg-$_acc" || _cand="$_seg"
+        case "$_seg" in
+            [0-9]*)
+                if grep -A1 "^P:$_nm$" /lib/apk/db/installed 2>/dev/null | grep -qx "V:$_cand"; then
+                    printf '%s' "$_nm"
+                    return 0
+                fi
+                ;;
+        esac
+        _acc="$_cand"
+    done
+    return 1
+}
+
+# run 包成员核验:解包目录里的每个 ipk/apk 是否都已在系统中安装
+bundle_members_installed() {
+    _bd="$1"; _tot=0; _okn=0
+    for f in $(find "$_bd" -type f \( -name '*.ipk' -o -name '*.apk' \) ! -name '._*' 2>/dev/null); do
+        _bn="$(basename "$f")"
+        case "$_bn" in ._*|.DS_Store) continue ;; esac
+        _tot=$((_tot+1))
+        _mk=""; case "$f" in *.ipk) _mk=ipk ;; *) _mk=apk ;; esac
+        _nm="$(pkg_meta "$f" "$_mk" 2>/dev/null | sed -n 1p)"
+        [ -n "$_nm" ] && [ -n "$(installed_ver "$_nm")" ] && _okn=$((_okn+1))
+    done
+    [ "$_tot" -gt 0 ] && [ "$_tot" -eq "$_okn" ]
+}
+
+install_packages_in() {
+    local dir="$1"
+    local total=0 ok=0 failed=0 skipped=0 pkg ext rc magic
+
+    # list everything that came out of the archive first, so the user can
+    # see what the bundle actually contains
+    printf 'luci-app-run: extracted files:\n'
+    find "$dir" -type f 2>/dev/null | sort | while IFS= read -r f; do
+        fsz="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
+        printf '  %s (%s)\n' "${f#"$dir"/}" "$(fmt_size "${fsz:-0}")"
+    done
+    printf '\n'
+
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] || continue
+        # macOS AppleDouble 伴生文件与系统垃圾不是包
+        case "$(basename "$pkg")" in ._*|.DS_Store) continue ;; esac
+        case "$pkg" in
+            *.ipk) ext="ipk" ;;
+            *.apk) ext="apk" ;;
+            *) continue ;;
+        esac
+        total=$((total + 1))
+        printf '\n--- [%s] %s ---\n' "$ext" "$(basename "$pkg")"
+        rc=0
+        if [ "$ext" = "ipk" ]; then
+            if ! command -v opkg >/dev/null 2>&1; then
+                printf 'luci-app-run: skip %s (this system uses apk, not opkg)\n' "$(basename "$pkg")"
+                skipped=$((skipped + 1))
+                continue
+            fi
+            PATH="$SHIM_DIR:$PATH" opkg install --force-overwrite "$pkg"
+            rc=$?
+        else
+            magic="$(head -c 4 "$pkg" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+            case "$magic" in
+                504b*)
+                    printf 'luci-app-run: skip %s (looks like an Android app, not a router package)\n' "$(basename "$pkg")"
+                    skipped=$((skipped + 1))
+                    continue
+                    ;;
+            esac
+            if ! command -v apk >/dev/null 2>&1; then
+                printf 'luci-app-run: skip %s (this system uses opkg, not apk)\n' "$(basename "$pkg")"
+                skipped=$((skipped + 1))
+                continue
+            fi
+            PATH="$SHIM_DIR:$PATH" apk add --allow-untrusted --force-overwrite --force-missing-repositories "$pkg"
+            rc=$?
+            if [ "$rc" -ne 0 ] && apk_verify_installed "$pkg" >/dev/null 2>&1; then
+                printf 'luci-app-run: %s 已经安装，一切正常 (already installed)\n' "$(basename "$pkg" .apk)"
+                rc=0
+            fi
+        fi
+        if [ "$rc" -eq 0 ]; then
+            ok=$((ok + 1))
+        else
+            failed=$((failed + 1))
+        fi
+    done <<EOF
+$(find "$dir" -type f \( -name "*.ipk" -o -name "*.apk" \) 2>/dev/null | sort)
+EOF
+
+    printf '\nluci-app-run: archive summary: total=%s ok=%s failed=%s skipped=%s\n' "$total" "$ok" "$failed" "$skipped"
+    if [ "$total" -eq 0 ]; then
+        printf 'luci-app-run: warning: no .ipk/.apk packages found inside the archive\n'
+        return 1
+    fi
+    [ "$failed" -eq 0 ] && [ "$skipped" -eq 0 ]
+}
+
 reply() {
     printf '%s\n' "$1"
 }
@@ -114,23 +252,23 @@ is_running() {
     
     [ -d "/proc/$pid" ] || return 1
     
+    # zombies are dead for our purposes
+    if [ -r "/proc/$pid/status" ]; then
+        grep -q "^State:[[:space:]]*Z" "/proc/$pid/status" 2>/dev/null && return 1
+    fi
+    
     local cmdline
     cmdline="$(cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' ' ')"
+    [ -n "$cmdline" ] || return 1
     
+    # Strict match only: the process must reference our own session paths.
+    # The old loose ".sh /.run" fallback caused false "already running"
+    # blocks after self-upgrade, because recycled PIDs often belong to
+    # hotplug scripts like `.../foo.sh bar`.
     echo "$cmdline" | grep -q "luci-app-run" && return 0
-    
-    # Check for .run files (must be followed by space or end of string)
-    case "$cmdline" in
-        *".run "*) return 0 ;;
-        *".run") return 0 ;;
-    esac
-    
-    # Check for .sh files (must be followed by space or end of string)
-    case "$cmdline" in
-        *".sh "*) return 0 ;;
-        *".sh") return 0 ;;
-    esac
-    
+    if [ -n "$FILE" ]; then
+        echo "$cmdline" | grep -qF "$FILE" && return 0
+    fi
     return 1
 }
 
@@ -149,9 +287,17 @@ method_list() {
 	"upload_finish": {
 		"id": "String"
 	},
+	"precheck": {
+		"id": "String"
+	},
+	"check_update": {
+		"force": "Integer"
+	},
 	"run": {
 		"id": "String",
-		"args": "String"
+		"args": "String",
+		"sha256": "String",
+		"downgrade_ok": "String"
 	},
 	"status": {},
 	"read_log": {
@@ -159,6 +305,15 @@ method_list() {
 	},
 	"download_run": {
 		"url": "String"
+	},
+	"download_start": {
+		"url": "String"
+	},
+	"download_status": {
+		"id": "String"
+	},
+	"download_cancel": {
+		"id": "String"
 	},
 	"cleanup": {},
 	"version": {},
@@ -179,8 +334,8 @@ upload_start() {
     local clean id token dir file
     clean="$(sanitize_name "$filename")"
     case "$clean" in
-        *.run|*.sh|*.ipk|*.apk) ;;
-        *) json_error "Only .run, .sh, .ipk and .apk files are accepted"; return ;;
+        *.run|*.sh|*.ipk|*.apk|*.zip|*.tar.gz|*.tgz) ;;
+        *) json_error "Only .run, .sh, .ipk, .apk, .zip and .tar.gz files are accepted"; return ;;
     esac
     
     id="$(date +%s)_$$"
@@ -274,8 +429,8 @@ download_run() {
     filename="${filename%%\?*}"
     
     case "$filename" in
-        *.run) ;;
-        *) json_error "Only .run files are supported for download"; return ;;
+        *.run|*.sh|*.zip|*.tar.gz|*.tgz|*.ipk|*.apk) ;;
+        *) json_error "Only .run, .sh, .zip, .tar.gz, .ipk and .apk files are supported for download"; return ;;
     esac
     
     read_state
@@ -305,9 +460,11 @@ download_run() {
         printf 'luci-app-run: downloading %s\n\n' "$url"
         
         if command -v curl >/dev/null 2>&1; then
-            curl -L -o "$filename" "$url"
+            # silent progress meter: raw progress tables flood the log with
+            # unbreakable number rows on non-tty output
+            curl -fL -s -o "$filename" "$url"
         elif command -v wget >/dev/null 2>&1; then
-            wget -O "$filename" "$url"
+            wget -q -O "$filename" "$url"
         else
             printf 'luci-app-run: error: neither curl nor wget is available\n'
             exit 1
@@ -319,13 +476,43 @@ download_run() {
             exit "$rc"
         fi
         
-        printf '\nluci-app-run: download completed at %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
-        printf '\nluci-app-run: executing %s\n\n' "$file"
+        dlsz="$(wc -c < "$filename" 2>/dev/null | tr -d ' ')"
+        printf '\nluci-app-run: download completed (%s) at %s\n' "$(fmt_size "${dlsz:-0}")" "$(date '+%Y-%m-%d %H:%M:%S')"
         
-        chmod 700 "$file" 2>/dev/null || true
-        
-        PATH="$SHIM_DIR:$PATH" "$file"
-        rc=$?
+        case "$filename" in
+            *.sh)
+                printf '\nluci-app-run: executing shell script %s\n\n' "$file"
+                PATH="$SHIM_DIR:$PATH" sh "$file"
+                rc=$?
+                ;;
+            *.tar.gz|*.tgz)
+                printf '\nluci-app-run: extracting tar.gz package\n\n'
+                mkdir -p "$dir/unpacked"
+                if tar -xzf "$file" -C "$dir/unpacked" 2>/dev/null; then
+                    install_packages_in "$dir/unpacked"
+                    rc=$?
+                else
+                    rc=1
+                fi
+                ;;
+            *.zip)
+                printf '\nluci-app-run: extracting zip package\n\n'
+                if extract_zip "$file" "$dir/unpacked"; then
+                    install_packages_in "$dir/unpacked"
+                    rc=$?
+                else
+                    rc=1
+                fi
+                ;;
+            *)
+                printf '\nluci-app-run: executing %s\n\n' "$file"
+                
+                chmod 700 "$file" 2>/dev/null || true
+                
+                PATH="$SHIM_DIR:$PATH" "$file"
+                rc=$?
+                ;;
+        esac
         printf '\nluci-app-run: exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
         exit "$rc"
     ) > "$log" 2>&1 &
@@ -341,10 +528,369 @@ download_run() {
     json_dump
 }
 
+# Two-phase download (UI progress bar) so download never pollutes the run log
+download_start() {
+    load_input
+    get_string url
+
+    [ -n "$url" ] || { json_error "Missing URL"; return; }
+
+    local filename id dir total now
+    filename="${url##*/}"
+    filename="${filename%%\?*}"
+    case "$filename" in
+        *.run|*.sh|*.zip|*.tar.gz|*.tgz|*.ipk|*.apk) ;;
+        *) json_error "Only .run, .sh, .zip, .tar.gz, .ipk and .apk files are supported for download"; return ;;
+    esac
+
+    read_state
+    if [ -n "$PID" ] && ! is_running "$PID"; then
+        rm -f "$STATE_FILE"
+        unset PID
+    fi
+    if is_running "$PID"; then
+        json_error "Another installer is already running"
+        return
+    fi
+
+    id="dl_$(date +%s)_$$"
+    id="$(printf '%s' "$id" | tr -cd 'A-Za-z0-9_-')"
+    dir="$(session_dir "$id")"
+    mkdir -p "$dir" || { json_error "Unable to create download directory"; return; }
+    printf '%s' "$filename" > "$dir/name"
+
+    # best-effort total size for the progress bar
+    total=0
+    if command -v curl >/dev/null 2>&1; then
+        total="$(curl -sIL --max-time 15 "$url" 2>/dev/null | tr -d '\r' \
+            | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')"
+    fi
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    printf '%s' "$total" > "$dir/total"
+
+    (
+        cd "$dir" || exit 1
+        if command -v curl >/dev/null 2>&1; then
+            curl -fL -s -o "$filename" "$url" &
+            echo "$!" > "$dir/curlpid"
+            wait
+            rc=$?
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -O "$filename" "$url" &
+            echo "$!" > "$dir/curlpid"
+            wait
+            rc=$?
+        else
+            rc=127
+        fi
+        if [ "$rc" -eq 0 ] && [ -s "$filename" ]; then
+            printf 'done' > "$dir/dlstate"
+        else
+            printf 'failed' > "$dir/dlstate"
+            rm -f "$filename"
+        fi
+    ) > "$dir/dllog" 2>&1 &
+    printf '%s' "$!" > "$dir/dlpid"
+
+    json_init
+    json_add_int code 0
+    json_add_string id "$id"
+    json_add_string filename "$filename"
+    json_add_int total "$total"
+    json_dump
+}
+
+download_status() {
+    load_input
+    get_string id
+    valid_id "$id" || { json_error "Invalid id"; return; }
+
+    local dir state size total fname
+    dir="$(session_dir "$id")"
+    [ -d "$dir" ] || { json_error "Unknown download id"; return; }
+
+    state="$(cat "$dir/dlstate" 2>/dev/null)"
+    fname="$(cat "$dir/name" 2>/dev/null)"
+    size="$(wc -c < "$dir/$fname" 2>/dev/null | tr -d ' ')"
+    [ -n "$size" ] || size=0
+    total="$(cat "$dir/total" 2>/dev/null)"
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+
+    json_init
+    json_add_int code 0
+    json_add_string state "${state:-running}"
+    json_add_int size "$size"
+    json_add_int total "$total"
+    json_dump
+}
+
+download_cancel() {
+    load_input
+    get_string id
+    valid_id "$id" || { json_error "Invalid id"; return; }
+
+    local dir p c
+    dir="$(session_dir "$id")"
+    if [ -d "$dir" ]; then
+        p="$(cat "$dir/dlpid" 2>/dev/null)"
+        c="$(cat "$dir/curlpid" 2>/dev/null)"
+        [ -n "$c" ] && kill -9 "$c" 2>/dev/null
+        [ -n "$p" ] && kill -9 "$p" 2>/dev/null
+        rm -rf "$dir"
+    fi
+    json_init
+    json_add_int code 0
+    json_dump
+}
+
+# 执行前预检:.run/.zip 解包内容(不进入安装流程)与系统包管理器是否匹配。
+# 完全装不了 -> compatible=0 + reason,前端在安装开始前弹窗拦截
+# 共享判定:输出 "compatible reason" 或 "unknown";供 precheck RPC 与 run 后端兜底复用
+bundle_compat() {
+    _bf="$1"; _bn="$2"; _bd="$3"
+    _entries=""; _listed=0; _n_ipk=0; _n_apk=0
+    case "$_bn" in
+        *.tar.gz|*.tgz)
+            _entries="$(tar -tzf "$_bf" 2>/dev/null | grep -vE '(^|/)\._' || true)" && _listed=1
+            [ -n "$_entries" ] || _listed=0
+            if [ "$_listed" = 1 ]; then
+                _n_ipk="$(printf '%s\n' "$_entries" | grep -ci '\.ipk$' || true)"
+                _n_apk="$(printf '%s\n' "$_entries" | grep -ci '\.apk$' || true)"
+            fi
+            ;;
+        *.zip)
+            if command -v unzip >/dev/null 2>&1; then
+                _entries="$(unzip -Z1 "$_bf" 2>/dev/null)" && _listed=1
+            elif command -v bsdtar >/dev/null 2>&1; then
+                _entries="$(bsdtar -tf "$_bf" 2>/dev/null)" && _listed=1
+            elif busybox unzip -v >/dev/null 2>&1; then
+                _entries="$(busybox unzip -l "$_bf" 2>/dev/null | awk 'NF>=4{print $NF}')" && _listed=1
+            fi
+            _entries="$(printf '%s\n' "$_entries" | grep -vE '(^|/)\._' || true)"
+            [ -n "$_entries" ] || _listed=0
+            if [ "$_listed" = 1 ]; then
+                _n_ipk="$(printf '%s\n' "$_entries" | grep -ci '\.ipk$' || true)"
+                _n_apk="$(printf '%s\n' "$_entries" | grep -ci '\.apk$' || true)"
+            fi
+            ;;
+        *.run)
+            if head -c 262144 "$_bf" 2>/dev/null | grep -aq -e '--noexec' -e 'makeself'; then
+                # 复用持久解包目录(precheck 已解过则零开销),不再二次全量解包
+                _xt="$_bd"
+                [ -n "$_xt" ] || _xt="$RUN_DIR/precheck.$$"
+                mkdir -p "$_xt" 2>/dev/null || { printf 'unknown'; return; }
+                if [ -n "$(ls -A "$_xt" 2>/dev/null)" ] || sh "$_bf" --target "$_xt" --noexec >/dev/null 2>&1; then
+                    _listed=1
+                    _found="$(find "$_xt" -type f \( -name '*.ipk' -o -name '*.apk' \) 2>/dev/null)"
+                    _n_ipk="$(printf '%s\n' "$_found" | grep -c '\.ipk$' || true)"
+                    _n_apk="$(printf '%s\n' "$_found" | grep -c '\.apk$' || true)"
+                fi
+                [ "$_xt" = "$RUN_DIR/precheck.$$" ] && rm -rf "$_xt"
+            fi
+            ;;
+        *) printf '1 '; printf 'n/a'; return ;;
+    esac
+    if [ "$_listed" != 1 ]; then printf 'unknown'; return; fi
+    _ha=0; _ho=0
+    command -v apk >/dev/null 2>&1 && _ha=1
+    command -v opkg >/dev/null 2>&1 && _ho=1
+    if [ "${_n_ipk:-0}" -eq 0 ] && [ "${_n_apk:-0}" -eq 0 ]; then printf '0 no_packages'
+    elif [ "${_n_apk:-0}" -gt 0 ] && [ "${_n_ipk:-0}" -eq 0 ] && [ "$_ha" -eq 0 ]; then printf '0 apk_on_opkg'
+    elif [ "${_n_ipk:-0}" -gt 0 ] && [ "${_n_apk:-0}" -eq 0 ] && [ "$_ho" -eq 0 ]; then printf '0 ipk_on_apk'
+    else printf '1 none'
+    fi
+}
+
+# 通用版本比较: vcmp A B -> 输出 gt/lt/eq (A 相对 B)
+vcmp() {
+    _a="$1"; _b="$2"
+    [ "$_a" = "$_b" ] && { printf 'eq'; return; }
+    if command -v apk >/dev/null 2>&1; then
+        _r="$(apk version -t "$_a" "$_b" 2>/dev/null)"
+        case "$_r" in
+            \>*) printf 'gt'; return ;;
+            \<*) printf 'lt'; return ;;
+            =) printf 'eq'; return ;;
+        esac
+    fi
+    if command -v opkg >/dev/null 2>&1; then
+        opkg compare-versions "$_a" "=" "$_b" 2>/dev/null && { printf 'eq'; return; }
+        opkg compare-versions "$_a" "<" "$_b" 2>/dev/null && { printf 'lt'; return; }
+        opkg compare-versions "$_a" ">" "$_b" 2>/dev/null && { printf 'gt'; return; }
+    fi
+    # 兜底: sort -V 版本序比较
+    if command -v sort >/dev/null 2>&1; then
+        _first="$(printf '%s\n%s\n' "$_a" "$_b" | sort -V 2>/dev/null | head -1)"
+        [ "$_first" = "$_b" ] && { printf 'gt'; return; }
+        printf 'lt'; return
+    fi
+    printf 'eq'
+}
+
+# 从包文件提取 名称/版本
+pkg_meta() {
+    _mf="$1"; _mk="$2"   # $2=apk|ipk
+    _md="$RUN_DIR/meta.$$"
+    mkdir -p "$_md" 2>/dev/null || { printf ''; return 1; }
+    if [ "$_mk" = "apk" ] && command -v apk >/dev/null 2>&1; then
+        _n="$(apk adbdump "$_mf" 2>/dev/null | sed -n 's/^ *name: //p' | head -1)"
+        _v="$(apk adbdump "$_mf" 2>/dev/null | sed -n 's/^ *version: //p' | head -1)"
+        rm -rf "$_md"
+        [ -n "$_n" ] && { printf '%s\n%s' "$_n" "$_v"; return 0; }
+        return 1
+    fi
+    if tar -xzf "$_mf" -C "$_md" 2>/dev/null || tar -xjf "$_mf" -C "$_md" 2>/dev/null; then
+        _c="$_md/control.tar.gz"
+        [ -f "$_c" ] || _c="$_md/control.tar.xz"
+        [ -f "$_c" ] || _c="$_md/./control.tar.gz"
+        tar -xzf "$_c" -C "$_md" ./control 2>/dev/null || tar -xzf "$_c" -C "$_md" control 2>/dev/null
+        tar -xjf "$_c" -C "$_md" ./control 2>/dev/null
+        _n="$(sed -n 's/^Package: //p' "$_md/control" 2>/dev/null | head -1)"
+        _v="$(sed -n 's/^Version: //p' "$_md/control" 2>/dev/null | head -1)"
+        rm -rf "$_md"
+        [ -n "$_n" ] && { printf '%s\n%s' "$_n" "$_v"; return 0; }
+    else
+        rm -rf "$_md"
+    fi
+    return 1
+}
+
+# 已安装版本查询
+installed_ver() {
+    _pn="$1"
+    if command -v apk >/dev/null 2>&1; then
+        awk -v p="$_pn" '/^P:/{c=(substr($0,3)==p)} c&&/^V:/{print substr($0,3);exit}' /lib/apk/db/installed 2>/dev/null && return
+    fi
+    _st=""
+    for f in /usr/lib/opkg/status /usr/lib/opkg/status-installed; do [ -r "$f" ] && _st="$f"; done
+    [ -n "$_st" ] && awk -v p="$_pn" '/^Package:/{c=($2==p)} c&&/^Version:/{print $2;exit}' "$_st" 2>/dev/null
+}
+
+precheck() {
+    load_input
+    get_string id
+    valid_id "$id" || { json_error "Invalid id"; return; }
+
+    local dir name file entries n_ipk n_apk has_apk has_opkg tmp
+    dir="$(session_dir "$id")"
+    [ -d "$dir" ] || { json_error "Unknown upload id"; return; }
+    name="$(cat "$dir/name" 2>/dev/null)"
+    file="$dir/$name"
+    [ -f "$file" ] || { json_error "Missing file"; return; }
+
+    n_ipk=0
+    n_apk=0
+    listed=0
+    _self=0
+    case "$name" in
+        *.tar.gz|*.tgz)
+            entries="$(tar -tzf "$file" 2>/dev/null | grep -vE '(^|/)\._' || true)" && listed=1
+            [ -n "$entries" ] || listed=0
+            if [ "$listed" = 1 ]; then
+                n_ipk="$(printf '%s\n' "$entries" | grep -ci '\.ipk$' || true)"
+                n_apk="$(printf '%s\n' "$entries" | grep -ci '\.apk$' || true)"
+                printf '%s\n' "$entries" | grep -qiE '(^|/)luci-app-run[-_][^/]*\.(ipk|apk)$' && _self=1
+            fi
+            ;;
+        *.zip)
+            entries=""
+            if command -v unzip >/dev/null 2>&1; then
+                entries="$(unzip -Z1 "$file" 2>/dev/null)" && listed=1
+            elif command -v bsdtar >/dev/null 2>&1; then
+                entries="$(bsdtar -tf "$file" 2>/dev/null)" && listed=1
+            elif busybox unzip -v >/dev/null 2>&1; then
+                entries="$(busybox unzip -l "$file" 2>/dev/null | awk 'NF>=4{print $NF}')" && listed=1
+            fi
+            entries="$(printf '%s\n' "$entries" | grep -vE '(^|/)\._' || true)"
+            [ -n "$entries" ] || listed=0
+            if [ "$listed" = 1 ]; then
+                n_ipk="$(printf '%s\n' "$entries" | grep -ci '\.ipk$' || true)"
+                n_apk="$(printf '%s\n' "$entries" | grep -ci '\.apk$' || true)"
+                printf '%s\n' "$entries" | grep -qiE '(^|/)luci-app-run[-_][^/]*\.(ipk|apk)$' && _self=1
+            fi
+            ;;
+        *.run)
+            # 仅对商店 run 包(makeself 协议)做预检;普通自执行 .run 绝不运行,直接放行。
+            # 解包进会话级 run-extract,与 run() 共用,全程只解一次
+            if head -c 262144 "$file" 2>/dev/null | grep -aq -e '--noexec' -e 'makeself'; then
+                _xt="$dir/run-extract"
+                mkdir -p "$_xt" 2>/dev/null || { json_error "Unable to create temp directory"; return; }
+                if [ -n "$(ls -A "$_xt" 2>/dev/null)" ] || sh "$file" --target "$_xt" --noexec >/dev/null 2>&1; then
+                    listed=1
+                    _found="$(find "$_xt" -type f \( -name '*.ipk' -o -name '*.apk' -o -name 'luci-app-run*' \) ! -name '._*' 2>/dev/null)"
+                    n_ipk="$(printf '%s\n' "$_found" | grep -c '\.ipk$' || true)"
+                    n_apk="$(printf '%s\n' "$_found" | grep -c '\.apk$' || true)"
+                    printf '%s\n' "$_found" | grep -qE '(^|/)luci-app-run[-_][^/]*\.(ipk|apk)$' && _self=1
+                fi
+            fi
+            ;;
+        *.ipk|*.apk)
+            _mk=""; case "$name" in *.ipk) _mk=ipk ;; *) _mk=apk ;; esac
+            _meta="$(pkg_meta "$file" "$_mk")" || { _meta=""; }
+            _pn="$(printf '%s' "$_meta" | sed -n 1p)"
+            _pv="$(printf '%s' "$_meta" | sed -n 2p)"
+            _iv=""
+            [ -n "$_pn" ] && _iv="$(installed_ver "$_pn")"
+            _dg=0; _blk=0
+            [ "$_pn" = "luci-app-run" ] && _self=1
+            if [ -n "$_pv" ] && [ -n "$_iv" ] && [ "$_pv" != "$_iv" ]; then
+                case "$(vcmp "$_pv" "$_iv")" in
+                    lt)
+                        _dg=1
+                        [ "$_pn" = "luci-app-run" ] && _self=1
+                        # 护栏:降级自己且目标早于 r19(自装竞态修复) -> 拦截
+                        if [ "$_self" = 1 ]; then
+                            case "$(vcmp "$_pv" "2026.12.31-r19")" in lt) _blk=1 ;; esac
+                        fi
+                        ;;
+                esac
+            fi
+            json_init
+            json_add_int code 0
+            json_add_int compatible 1
+            json_add_int downgrade "$_dg"
+            json_add_int self "$_self"
+            json_add_int blocked "$_blk"
+            [ "$_dg" = 1 ] && { json_add_string pkg "$_pn"; json_add_string installed "$_iv"; json_add_string incoming "$_pv"; }
+            json_dump
+            return
+            ;;
+    esac
+
+    has_apk=0
+    has_opkg=0
+    command -v apk >/dev/null 2>&1 && has_apk=1
+    command -v opkg >/dev/null 2>&1 && has_opkg=1
+
+    json_init
+    json_add_int code 0
+    if [ "$listed" != 1 ]; then
+        # 无法安全预检(没有列目录工具 / 非商店 run 包) -> 放行,不误杀
+        json_add_int compatible 1
+    elif [ "${n_ipk:-0}" -eq 0 ] && [ "${n_apk:-0}" -eq 0 ]; then
+        json_add_int compatible 0
+        json_add_string reason no_packages
+    elif [ "${n_apk:-0}" -gt 0 ] && [ "${n_ipk:-0}" -eq 0 ] && [ "$has_apk" -eq 0 ]; then
+        json_add_int compatible 0
+        json_add_string reason apk_on_opkg
+    elif [ "${n_ipk:-0}" -gt 0 ] && [ "${n_apk:-0}" -eq 0 ] && [ "$has_opkg" -eq 0 ]; then
+        json_add_int compatible 0
+        json_add_string reason ipk_on_apk
+    else
+        json_add_int compatible 1
+    fi
+    json_add_int ipk "${n_ipk:-0}"
+    json_add_int apk "${n_apk:-0}"
+    json_add_int self "$_self"
+    json_dump
+}
+
 run_installer() {
     load_input
     get_string id
     get_string args
+    get_string sha256
+    get_string downgrade_ok
     
     valid_id "$id" || { json_error "Invalid upload id"; return; }
     
@@ -353,6 +899,15 @@ run_installer() {
     [ -d "$dir" ] || { json_error "Unknown upload id"; return; }
     name="$(cat "$dir/name" 2>/dev/null)"
     file="$dir/$name"
+    
+    # SHA-256 校验(在线升级链路传入):不匹配直接拒绝,防镜像/传输被篡改
+    if [ -n "$sha256" ] && [ -f "$file" ]; then
+        _actual="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')"
+        if [ "$_actual" != "$sha256" ]; then
+            json_error "ERR_CHECKSUM"
+            return
+        fi
+    fi
     
     read_state
     if [ -n "$PID" ] && ! is_running "$PID"; then
@@ -371,6 +926,46 @@ run_installer() {
     mkdir -p "$work" || { json_error "Unable to create run directory"; return; }
     ensure_tty_shim
     
+    # 降级门:单包比已装旧 -> 需显式确认;<r19 的自身降级直接拦截
+    _IS_DOWNGRADE=0
+    case "$name" in
+        *.ipk|*.apk)
+            _mk2=""; case "$name" in *.ipk) _mk2=ipk ;; *) _mk2=apk ;; esac
+            _m2="$(pkg_meta "$file" "$_mk2")" || _m2=""
+            _p2="$(printf '%s' "$_m2" | sed -n 1p)"; _v2="$(printf '%s' "$_m2" | sed -n 2p)"
+            _i2=""; [ -n "$_p2" ] && _i2="$(installed_ver "$_p2")"
+            if [ -n "$_v2" ] && [ -n "$_i2" ] && [ "$_v2" != "$_i2" ] && [ "$(vcmp "$_v2" "$_i2")" = "lt" ]; then
+                if [ "$_p2" = "luci-app-run" ] && [ "$(vcmp "$_v2" "2026.12.31-r19")" = "lt" ]; then
+                    json_error "This Software Installer version is too old to install itself (known self-update defect before r19). Please use SSH: apk add --force-downgrade --allow-untrusted <file>"
+                    return
+                fi
+                if [ "$downgrade_ok" != "1" ]; then
+                    json_error "ERR_DOWNGRADE_CONFIRM"
+                    return
+                fi
+                _IS_DOWNGRADE=1
+            fi
+            ;;
+    esac
+
+    # 后端兜底拦截:浏览器缓存了旧前端也要挡住明显不匹配的包
+    case "$name" in
+        *.zip|*.run|*.tar.gz|*.tgz)
+            _bc="$(bundle_compat "$file" "$name" "$dir/run-extract")"
+            case "$_bc" in
+                "0 apk_on_opkg")
+                    json_error "This installer is for OpenWrt 25.x (apk format) but this system uses opkg - installation stopped before it started. Please download the .ipk build."
+                    return ;;
+                "0 ipk_on_apk")
+                    json_error "This installer is for OpenWrt 24.x (ipk format) but this system uses apk - installation stopped before it started. Please download the .apk build."
+                    return ;;
+                "0 no_packages")
+                    json_error "No .ipk or .apk packages were found inside this bundle - installation stopped before it started."
+                    return ;;
+            esac
+            ;;
+    esac
+
     case "$name" in
         *.ipk)
             if ! command -v opkg >/dev/null 2>&1; then
@@ -381,7 +976,11 @@ run_installer() {
                 cd "$work" || exit 1
                 printf 'luci-app-run: started %s\n' "$now"
                 printf 'luci-app-run: installing ipk package %s\n\n' "$file"
-                PATH="$SHIM_DIR:$PATH" opkg install "$file"
+                if [ "$_IS_DOWNGRADE" = 1 ]; then
+                    PATH="$SHIM_DIR:$PATH" opkg install --force-overwrite --force-downgrade "$file"
+                else
+                    PATH="$SHIM_DIR:$PATH" opkg install --force-overwrite "$file"
+                fi
                 rc=$?
                 printf '\nluci-app-run: opkg exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
                 exit "$rc"
@@ -404,13 +1003,83 @@ run_installer() {
                 cd "$work" || exit 1
                 printf 'luci-app-run: started %s\n' "$now"
                 printf 'luci-app-run: installing apk package %s\n\n' "$file"
-                PATH="$SHIM_DIR:$PATH" apk add --allow-untrusted "$file"
+                PATH="$SHIM_DIR:$PATH" apk add --allow-untrusted --force-overwrite --force-missing-repositories "$file"
                 rc=$?
+                if [ "$rc" -ne 0 ]; then
+                    if _v=$(apk_verify_installed "$file"); then
+                        printf '\nluci-app-run: %s 已经安装，一切正常 (already installed)\n' "$_v"
+                        rc=0
+                    fi
+                fi
                 printf '\nluci-app-run: apk exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
                 exit "$rc"
             ) > "$log" 2>&1 &
             ;;
-        *)
+        *.tar.gz|*.tgz)
+            (
+                cd "$work" || exit 1
+                printf 'luci-app-run: started %s\n' "$now"
+                printf 'luci-app-run: extracting tar.gz package %s\n\n' "$file"
+                mkdir -p "$work/unpacked"
+                if tar -xzf "$file" -C "$work/unpacked" 2>/dev/null; then
+                    install_packages_in "$work/unpacked"
+                    rc=$?
+                else
+                    rc=1
+                fi
+                printf '\nluci-app-run: exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
+                exit "$rc"
+            ) > "$log" 2>&1 &
+            ;;
+        *.zip)
+            (
+                cd "$work" || exit 1
+                printf 'luci-app-run: started %s\n' "$now"
+                printf 'luci-app-run: extracting zip package %s\n\n' "$file"
+                if extract_zip "$file" "$work/unpacked"; then
+                    install_packages_in "$work/unpacked"
+                    rc=$?
+                else
+                    rc=1
+                fi
+                printf '\nluci-app-run: exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
+                exit "$rc"
+            ) > "$log" 2>&1 &
+            ;;
+        *.run)
+            # makeself run 包:解包一次(复用会话目录)后直接执行内部安装脚本,
+            # 避免"外层 run 再解一遍"的重复开销
+            _xd="$dir/run-extract"
+            _script=""
+            if head -c 262144 "$file" 2>/dev/null | grep -aq -e '--noexec' -e 'makeself'; then
+                _script="$(head -c 262144 "$file" 2>/dev/null | sed -n 's/^script="\([^"]*\)".*/\1/p' | head -1)"
+                _script="${_script#./}"
+            fi
+            if [ -n "$_script" ] && [ -f "$dir/$_script" ]; then
+                _xd="$dir"
+            elif [ -n "$_script" ]; then
+                mkdir -p "$_xd" 2>/dev/null
+                if [ -z "$(ls -A "$_xd" 2>/dev/null)" ]; then
+                    sh "$file" --target "$_xd" --noexec >/dev/null 2>&1 || :
+                fi
+                [ -f "$_xd/$_script" ] || _script=""
+            fi
+            if [ -n "$_script" ]; then
+                (
+                    cd "$_xd" || exit 1
+                    printf 'luci-app-run: started %s\n' "$now"
+                    printf 'luci-app-run: executing internal script %s (single-pass extract reuse)\n\n' "$_script"
+                    chmod 700 "$_xd/$_script" 2>/dev/null || true
+                    PATH="$SHIM_DIR:$PATH" sh "./$_script" $args
+                    rc=$?
+                    if [ "$rc" -ne 0 ] && bundle_members_installed "$_xd"; then
+                        printf '\nluci-app-run: 包内脚本返回非零,但解包目录里的安装包已全部装好(通常是包内钩子报错),按成功处理\n'
+                        rc=0
+                    fi
+                    printf '\nluci-app-run: exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
+                    exit "$rc"
+                ) > "$log" 2>&1 &
+            else
             chmod 700 "$file" 2>/dev/null || true
             
             [ -x "$file" ] || {
@@ -418,6 +1087,23 @@ run_installer() {
                 return
             }
             
+            (
+                cd "$work" || exit 1
+                printf 'luci-app-run: started %s\n' "$now"
+                printf 'luci-app-run: executing %s %s\n\n' "$file" "$args"
+                PATH="$SHIM_DIR:$PATH" "$file" $args
+                rc=$?
+                printf '\nluci-app-run: exited with status %s at %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')"
+                exit "$rc"
+            ) > "$log" 2>&1 &
+            fi
+            ;;
+        *)
+            chmod 700 "$file" 2>/dev/null || true
+            [ -x "$file" ] || {
+                json_error "Uploaded file is not executable. Please check file permissions."
+                return
+            }
             (
                 cd "$work" || exit 1
                 printf 'luci-app-run: started %s\n' "$now"
@@ -440,6 +1126,120 @@ run_installer() {
     json_dump
 }
 
+# 磁盘余量(overlay 优先,退回 /),供前端横向进度条展示
+disk_json() {
+    local line total avail
+    line="$(df -k /overlay 2>/dev/null | awk 'END{print}')"
+    [ -n "$line" ] || line="$(df -k / 2>/dev/null | awk 'END{print}')"
+    total="$(printf '%s' "$line" | awk '{print $2}')"
+    avail="$(printf '%s' "$line" | awk '{print $4}')"
+    case "$total" in ''|*[!0-9]*) return 0 ;; esac
+    case "$avail" in ''|*[!0-9]*) return 0 ;; esac
+    json_add_int disk_total_kb "$total"
+    json_add_int disk_avail_kb "$avail"
+}
+
+# 在线升级:从 wukongdaily.github.io 拉版本 JSON,与本机已装版本比对
+ver_gt() {
+    local d1 r1 d2 r2 n1 n2
+    d1="${1%%-r*}"; r1="${1##*-r}"; [ "$r1" = "$1" ] && r1=0
+    d2="${2%%-r*}"; r2="${2##*-r}"; [ "$r2" = "$2" ] && r2=0
+    n1=$(printf '%s' "$d1" | tr -d '.'); n2=$(printf '%s' "$d2" | tr -d '.')
+    case "$n1$n2$r1$r2" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$n1" -gt "$n2" ] 2>/dev/null && return 0
+    [ "$n1" -eq "$n2" ] 2>/dev/null && [ "$r1" -gt "$r2" ] 2>/dev/null && return 0
+    return 1
+}
+
+check_update() {
+    load_input
+    get_int force
+    local cur latest="" note="" u_ipk="" u_apk="" tmp ok via="" src=""
+    local CACHE="$RUN_DIR/update-cache.json" STAMP="$RUN_DIR/update-cache.ts" FAILTS="$RUN_DIR/update-fail.ts"
+    # 大陆网络下 raw.githubusercontent 常不可达/限流: 直连 -> gh-proxy -> jsDelivr 依次回退
+    local PAGES="https://wukongdaily.github.io/luci-app-run/update.json"
+    local RAW="https://raw.githubusercontent.com/wukongdaily/luci-app-run/dev/update/luci-app-run.json"
+    local JSONURLS="$PAGES|$RAW|https://gh-proxy.com/$RAW|https://cdn.jsdelivr.net/gh/wukongdaily/luci-app-run@dev/update/luci-app-run.json"
+    cur="$(awk -v p="luci-app-run" '/^P:/{cur=(substr($0,3)==p)} cur&&/^V:/{print substr($0,3);exit}' /lib/apk/db/installed 2>/dev/null)"
+    [ -n "$cur" ] || cur="$(opkg list-installed 2>/dev/null | awk '$1=="luci-app-run"{print $3;exit}')"
+
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    local nowts; nowts="$(date +%s)"
+    local cts; cts="$(cat "$STAMP" 2>/dev/null || echo 0)"
+    local fts; fts="$(cat "$FAILTS" 2>/dev/null || echo 0)"
+    local cache_fresh=0 have_cache=0
+    [ -s "$CACHE" ] && [ "$(head -c 1 "$CACHE")" = "{" ] && have_cache=1
+    [ "$have_cache" = 1 ] && [ $(( nowts - cts )) -lt 1800 ] && cache_fresh=1
+
+    src="cache"
+    if [ "${force:-0}" != "1" ] && [ "$cache_fresh" = 1 ]; then
+        :
+    elif [ $(( nowts - fts )) -lt 60 ] && [ "$have_cache" = 1 ]; then
+        # 失败退避期(60s)内:不重打网络,吃旧缓存
+        src="cache"
+    else
+        tmp="$RUN_DIR/latest.json.$$"
+        ok=0
+        IFS='|'
+        for JSONURL in $JSONURLS; do
+            unset IFS
+            if command -v wget >/dev/null 2>&1; then
+                wget -q -T 5 -O "$tmp" "$JSONURL" 2>/dev/null && [ -s "$tmp" ] && [ "$(head -c 1 "$tmp")" = "{" ] && { via="$JSONURL"; ok=1; break; }
+            fi
+            if command -v curl >/dev/null 2>&1; then
+                curl -sS -m 5 -o "$tmp" "$JSONURL" 2>/dev/null && [ -s "$tmp" ] && [ "$(head -c 1 "$tmp")" = "{" ] && { via="$JSONURL"; ok=1; break; }
+            fi
+            if command -v uclient-fetch >/dev/null 2>&1; then
+                uclient-fetch -q -T 5 -O "$tmp" "$JSONURL" >/dev/null 2>&1 && [ -s "$tmp" ] && [ "$(head -c 1 "$tmp")" = "{" ] && { via="$JSONURL"; ok=1; break; }
+            fi
+            IFS='|'
+        done
+        IFS=$' \n\t'
+        if [ "$ok" = 1 ]; then
+            cp "$tmp" "$CACHE" 2>/dev/null
+            printf '%s' "$nowts" > "$STAMP"
+            rm -f "$FAILTS"
+            src="$via"
+        else
+            rm -f "$tmp"
+            printf '%s' "$nowts" > "$FAILTS"
+            [ "$have_cache" = 1 ] && src="stale" || src=""
+        fi
+    fi
+    [ -n "$tmp" ] && rm -f "$tmp"
+
+    # 注意:jshn 读写共用全局状态,必须"先提取变量、后 json_init 构建响应"
+    # 新鲜拉取成功时已 cp 到 CACHE,cache/stale/新鲜 三种来源统一从 CACHE 解析
+    local SRCFILE=""
+    [ -n "$src" ] && SRCFILE="$CACHE"
+    if [ -n "$SRCFILE" ] && [ -s "$SRCFILE" ]; then
+        json_load "$(cat "$SRCFILE" 2>/dev/null)" >/dev/null 2>&1
+        json_get_var latest version
+        json_get_var note note
+        # 包不分架构(all),release 资产两个 URL 全平台通用
+        json_get_var u_ipk ipk
+        json_get_var u_apk apk
+        json_get_var s_ipk sha256_ipk
+        json_get_var s_apk sha256_apk
+    fi
+
+    json_init
+    json_add_int code 0
+    json_add_string current "$cur"
+    json_add_int has_update 0
+    [ -n "$src" ] && json_add_string via "$src"
+    if [ -n "$latest" ] && [ -n "$cur" ] && ver_gt "$latest" "$cur"; then
+            json_add_int has_update 1
+            json_add_string latest "$latest"
+            json_add_string note "$note"
+            json_add_string url_ipk "$u_ipk"
+            json_add_string url_apk "$u_apk"
+            [ -n "$s_ipk" ] && json_add_string sha256_ipk "$s_ipk"
+            [ -n "$s_apk" ] && json_add_string sha256_apk "$s_apk"
+    fi
+    json_dump
+}
+
 status() {
     read_state
     
@@ -454,6 +1254,7 @@ status() {
     [ -n "$FILE" ] && json_add_string file "$FILE"
     [ -n "$LOG" ] && json_add_string log "$LOG"
     [ -n "$STARTED" ] && json_add_string started "$STARTED"
+    disk_json
     json_dump
 }
 
@@ -469,7 +1270,8 @@ read_log() {
         json_add_string data ""
         json_add_int offset 0
         json_add_boolean running 0
-        json_dump
+        disk_json
+    json_dump
         return
     }
     
@@ -503,6 +1305,14 @@ cleanup() {
     
     rm -rf "$UPLOAD_DIR"
     mkdir -p "$UPLOAD_DIR"
+    # 清理历史工作目录(zip 解包产物 unpacked/ 等),仅保留当前日志所在目录
+    for _wd in "$RUN_DIR"/*/; do
+        [ -d "$_wd" ] || continue
+        case "$LOG" in
+            "$_wd"*) continue ;;
+        esac
+        rm -rf "$_wd"
+    done
     
     # Keep state file but clear PID and FILE, preserve LOG path
     if [ -n "$LOG" ]; then
@@ -520,8 +1330,20 @@ cleanup() {
 }
 
 version() {
-    local ver="unknown"
-    [ -f "/tmp/luci-app-run.version" ] && ver="$(cat /tmp/luci-app-run.version)"
+    local ver=""
+    # 优先向包管理器查询:ImageBuilder 集成、重启后 /tmp 丢失等场景均可靠
+    if command -v apk >/dev/null 2>&1; then
+        ver="$(awk -v p="luci-app-run" '
+            /^P:/ { cur = (substr($0, 3) == p) }
+            cur && /^V:/ { print substr($0, 3); exit }
+        ' /lib/apk/db/installed 2>/dev/null)"
+        [ -n "$ver" ] || ver="$(apk info -e luci-app-run 2>/dev/null | sed 's/^luci-app-run-//;s/^luci-app-run$//')"
+    fi
+    if [ -z "$ver" ] && command -v opkg >/dev/null 2>&1; then
+        ver="$(opkg list-installed 2>/dev/null | awk '$1=="luci-app-run"{print $3; exit}')"
+    fi
+    [ -n "$ver" ] || { [ -f "/tmp/luci-app-run.version" ] && ver="$(cat /tmp/luci-app-run.version)"; }
+    [ -n "$ver" ] || ver="unknown"
     json_init
     json_add_int code 0
     json_add_string version "$ver"
@@ -551,8 +1373,13 @@ case "$1" in
             upload_start) upload_start ;;
             upload_chunk) upload_chunk ;;
             upload_finish) upload_finish ;;
+            check_update) check_update ;;
+            precheck) precheck ;;
             run) run_installer ;;
             download_run) download_run ;;
+            download_start) download_start ;;
+            download_status) download_status ;;
+            download_cancel) download_cancel ;;
             status) status ;;
             read_log) read_log ;;
             cleanup) cleanup ;;

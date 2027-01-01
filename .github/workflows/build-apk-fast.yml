@@ -17,12 +17,17 @@ on:
         description: "修订号(留空 = Makefile PKG_RELEASE)"
         required: false
         type: string
+      note:
+        description: "本次更新说明(写入 update.json 的 note;留空 = 保留现有 note 并追加 Release 链接提示)"
+        required: false
+        type: string
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -97,13 +102,97 @@ jobs:
              </a>
             </p>
 
-            本 release 由手搓链路(apk mkpkg / 纯 shell)构建,与 SDK 产物等价,已实测安装/升级/卸载。
-
             文件说明(不分架构):
-            - opkg 包管理器(OpenWrt 24.10 及以下,含 KWRT / BleachWrt / QWRT 等魔改 opkg 固件):安装 `*.ipk`
+            - opkg 包管理器(OpenWrt 24.10 及以下,含 KWRT / BleachWrt 等魔改 opkg 固件):安装 `*.ipk`
             - apk 包管理器(OpenWrt 25 系列):安装 `*.apk`
 
             由于可能存在浏览器缓存,建议使用无痕模式访问 LuCI 页面。
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update version json (online self-update)
+        shell: sh
+        env:
+          NOTE: "${{ inputs.note }}"
+        run: |
+          ipk=$(basename "$(ls dist/*.ipk | head -1)")
+          apk=$(basename "$(ls dist/*.apk | head -1)")
+          # 从 ipk 文件名反推完整版本号: luci-app-run_<ver>_all-r<rel>.ipk
+          bn=${ipk%.ipk}; ver=${bn#luci-app-run_}; ver=${ver%_all-*}; rel=${bn##*_all-}
+          full="$ver-$rel"
+          echo "release version: $full"
+          SHA_IPK=$(sha256sum "dist/$ipk" | cut -d" " -f1)
+          SHA_APK=$(sha256sum "dist/$apk" | cut -d" " -f1)
+          PAGES_BASE="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/update/"
+          PAGES_BASE="$PAGES_BASE" IPK="$ipk" APK="$apk" FULL="$full" SHA_IPK="$SHA_IPK" SHA_APK="$SHA_APK" python3 - <<'PYEOF'
+          import json, os
+          p = 'update/luci-app-run.json'
+          d = json.load(open(p, encoding='utf-8'))
+          base = os.environ['PAGES_BASE']
+          d['version'] = os.environ['FULL']
+          d['ipk'] = base + os.environ['IPK']
+          d['apk'] = base + os.environ['APK']
+          d['sha256_ipk'] = os.environ['SHA_IPK']
+          d['sha256_apk'] = os.environ['SHA_APK']
+          hint = '更新日志详见 https://github.com/wukongdaily/luci-app-run/releases'
+          note_in = os.environ.get('NOTE', '').strip()
+          if note_in:
+              d['note'] = note_in + ' · ' + hint
+          elif hint not in d.get('note', ''):
+              d['note'] = (d.get('note', '').strip(' ·') + ' · ' + hint)
+          json.dump(d, open(p, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+          open(p, 'a', encoding='utf-8').write('\n')
+          print('json updated:', d['version'], '(pages urls + sha256)')
+          PYEOF
+          # 防呆:手动指定 release 发版时,把 Makefile PKG_RELEASE 同步到同一档位,
+          # 避免下次留空参数打出更旧的包、JSON 被"降级发布"
+          MK="luci-app-run/Makefile"
+          cur_rel=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -1)
+          new_rel=${full##*-r}
+          case "$new_rel" in ''|*[!0-9]*) new_rel=0 ;; esac
+          case "$cur_rel" in ''|*[!0-9]*) cur_rel=0 ;; esac
+          if [ "$new_rel" -gt "$cur_rel" ]; then
+            sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$new_rel/" "$MK"
+            echo "Makefile PKG_RELEASE 同步: $cur_rel -> $new_rel"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update/luci-app-run.json "$MK"
+          git diff --cached --quiet || git commit -m "release: bump update json to $full"
+          git push origin "HEAD:${{ github.ref_name }}"
+
+  deploy-pages:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Checkout (with json bump)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Fetch packages from build job
+        uses: actions/download-artifact@v6
+        with:
+          name: luci-app-run-packages
+          path: dist
+
+      - name: Assemble site
+        run: |
+          mkdir -p site/update
+          cp -r preview/. site/
+          cp update/luci-app-run.json site/update.json
+          cp dist/*.ipk dist/*.apk site/update/
+          ls -la site/update
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4

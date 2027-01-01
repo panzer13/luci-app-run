@@ -80,6 +80,12 @@ case "$name" in
     ;;
     *.apk)
     ;;
+    *.zip)
+    ;;
+    *.tar.gz)
+    ;;
+    *.tgz)
+    ;;
     *)
         fail "Invalid filename"
     ;;

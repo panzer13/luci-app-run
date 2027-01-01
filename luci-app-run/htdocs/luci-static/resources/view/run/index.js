@@ -60,16 +60,33 @@ function _(key) {
 
 function getDefaultText(key) {
 	var defaults = {
-		'title': 'Run安装器',
-		'desc': '把文件拖进下面的框里（或点击选择），上传完成后会自动开始执行。',
+		'title': '软件安装器',
 		'drop_tip': '拖入文件，或点击从电脑选择',
-		'drop_sub': '支持 .run / .sh / .ipk / .apk，最大 256 MiB · 上传完成后自动执行',
+		'drop_sub': '支持 .run / .sh / .ipk / .apk / .zip / .tar.gz，最大 256 MiB · 上传完成后自动执行',
 		'drop_uploading': '正在上传…',
 		'drop_done': '上传完成，准备自动执行',
 		'drop_uploaded_idle': '文件已上传，可重试执行',
 		'execute': '立即执行',
 		'clean_up': '清理',
 		'upload_title': '上传文件',
+		'disk_line': '磁盘空间：%s 已使用（%s 已使用，总共 %s，剩余 %s）',
+		'upd_found': '🆕 发现新版本 %s（当前 %s）',
+		'chk_update': '检查更新',
+		'chk_busy': '检查中…',
+		'chk_latest': '✅ 当前已是最新版本 %s，无需升级。',
+		'chk_fail': '检查更新失败，请确认路由器能访问外网后重试。',
+		'err_checksum': 'SHA-256 校验不匹配：下载的文件与官方清单不一致，已停止安装。可能是传输损坏或镜像异常，请稍后重试。',
+		'dg_other': '这个安装包比你已安装的版本更旧：\n\n软件包：%s\n已安装：%s\n此包：%s\n\n降级安装会覆盖当前版本，可能导致配置不兼容。确定要继续吗？',
+		'dg_self': '你正在把软件安装器自己降级到更旧的版本：\n\n软件包：%s\n已安装：%s\n此包：%s\n\n⚠️ 降级后，新版本里的功能（在线升级修复、检查更新等）将一并消失；若目标版本存在已知缺陷，界面可能出现异常。建议降级完成后通过命令行重新安装最新版。\n\n确定要继续吗？',
+		'dg_blocked': '⛔ 目标版本 %s 过旧（r19 之前），软件安装器自身在此版本前存在已知安装缺陷（事务中断、残留状态），不允许通过界面降级安装。请改用 SSH 命令行：apk add --force-downgrade --allow-untrusted 包路径',
+		'dg_confirm': '确认降级安装',
+		'dg_generic_confirm': '这个安装包比你已安装的版本更旧，降级安装可能不兼容。请确认后再操作。',
+		'dg_done': '降级完成，页面即将自动刷新',
+		'upd_now': '立即升级',
+		'upd_skip': '不再提醒',
+		'upd_confirm': '检测到新版本 %s（当前 %s）。\n\n将自动下载并安装升级，期间页面会短暂断开，升级完成后自动刷新，无需手动操作。\n下载失败时会建议切换国内加速。',
+		'upd_done': '✅ 升级成功！页面将在 3 秒后自动刷新…',
+		'upd_fail': '升级未完成。可查看上方日志定位原因，或稍后重试。',
 		'log_title': '执行日志',
 		'log_empty': '等待执行…',
 		'log_lines': '%s 行',
@@ -77,7 +94,7 @@ function getDefaultText(key) {
 		'clear_log': '清空',
 		'ready': '就绪。拖入文件即可，上传完成后自动执行。',
 		'clean_done': '临时文件与日志已清理。',
-		'unsupported_fmt': '这个文件的格式（%s）不支持。\n\n只支持以下 4 种文件：\n· .run 和 .sh —— 脚本，上传后直接运行\n· .ipk —— 老版本 OpenWrt（24 及更早）的安装包\n· .apk —— 新版本 OpenWrt（25 系列）的安装包',
+		'unsupported_fmt': '这个文件的格式（%s）不支持。\n\n只支持以下文件：\n· .run 和 .sh —— 脚本，上传后直接运行\n· .ipk —— 老版本 OpenWrt（24 及更早）的安装包\n· .apk —— 新版本 OpenWrt（25 系列）的安装包\n· .zip / .tar.gz —— 安装包合集压缩包（自动逐个装里面的 .ipk/.apk）',
 		'unsupported_short': '不支持的文件格式：%s',
 		'no_extension': '无扩展名',
 		'err_short_ipk': '这个 .ipk 包不适用于当前系统',
@@ -108,11 +125,37 @@ function getDefaultText(key) {
 		'cancel': '取消',
 		'confirm': '执行',
 		'auto_cleaned': '执行完毕，已自动清理临时文件。',
-		'download_run': '下载并执行 .run',
-		'download_url': '请输入 .run 文件的下载地址',
-		'download_note': '仅支持 .run 文件的下载地址，例如 https://example.com/firmware.run',
+		'download_run': '从网络下载 .run / .sh / .zip / .tar.gz / .ipk / .apk',
+		'download_starting': '正在发起下载…',
+		'downloading_pct': '正在下载 %s：%s',
+		'download_done_run': '下载完成，开始执行…',
+		'download_failed_short': '下载失败。',
+		'download_cancelled': '下载已取消。',
+		'err_busy_short': '有任务正在执行，无法开始下载',
+		'err_missing_file': '没有选中文件，请重新拖入。',
+		'err_toobig': '文件超过 256 MB，这个工具传不了这么大的文件。\n\n建议先在电脑上拆分，或直接使用「从网络下载」。',
+		'err_fmt': '这种文件类型不支持，只支持 .run / .sh / .ipk / .apk / .zip / .tar.gz。',
+		'err_tmp': '路由器临时空间（/tmp）不足或不可写。\n\n重启路由器后再试；若仍失败，先清理一些大文件占用的空间。',
+		'err_expired': '任务已过期（常见于路由器刚重启过），重新操作一次即可。',
+		'err_upload': '上传数据异常，请重新拖入文件再试。',
+		'err_empty': '收到的文件是空的，请确认文件本身有内容，重新拖入。',
+		'err_mismatch': '上传不完整（网络波动时常见），请重新拖入文件再试。',
+		'err_nourl': '下载地址是空的，请先输入地址。',
+		'err_noexec': '这个文件没法直接执行。\n\n如果它是脚本，请确认是标准 Linux shell 脚本（不是 Windows 的 .bat / .exe）。',
+		'err_busy_clean': '任务正在执行中，暂时不能清理。\n\n等它跑完再点，或刷新页面后重试。',
+		'err_internal': '程序内部通信异常，请刷新页面重试。',
+		'fail_marker': '—— 执行失败 ❌（退出码 %s）——',
+		'cancel_download': '取消下载',
+		'err_busy': '上一个任务还在执行中。\n\n请等它跑完，或点右侧「清理」按钮结束当前任务后再试。',
+		'download_url': '请输入 .run / .sh / .zip / .tar.gz / .ipk / .apk 文件的下载地址',
+		'download_note': '支持 .run / .sh 脚本、.zip / .tar.gz 安装包合集、单个 .ipk / .apk 包',
 		'downloading': '正在下载...',
-		'only_run': '这个链接看起来不是 .run 文件，请输入以 .run 结尾的下载地址。',
+		'only_run': '这个链接结尾不是 .run / .sh / .zip / .tar.gz / .ipk / .apk，请检查下载地址。',
+		'copy_log': '复制',
+		'copied': '已复制 ✓',
+		'gh_slow_hint': '检测到这是 GitHub 下载地址，国内网络直连可能很慢或失败。\n\n建议使用加速前缀下载（自动拼接 https://gh-proxy.com/）。',
+		'download_direct': '直接下载',
+		'download_accelerated': '⚡ 加速下载',
 		'done_marker': '—— 执行完成 ✅ ——',
 		'gh_home': 'GitHub 项目主页'
 	};
@@ -125,12 +168,29 @@ var CSS = [
 	'.run-page{width:100%}',
 	'.run-page h2{display:block}',
 	'.run-ver{font-size:12px;color:var(--muted-color,#8a93a6);border:1px solid var(--border-color-high,#dfe3ec);border-radius:99px;padding:2px 10px;margin-left:12px;vertical-align:middle;font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:400}',
+	'.run-chk{font-size:12px;line-height:1.4;height:auto;min-height:0;padding:2px 12px;margin:0 0 0 10px;vertical-align:middle;appearance:none;-webkit-appearance:none;box-shadow:none;font-weight:400;border:1px solid var(--border-color-high,#dfe3ec);background:transparent;color:var(--muted-color,#8a93a6);border-radius:99px;cursor:pointer;font-family:inherit;transition:border-color .15s,color .15s}',
+	'.run-chk:hover{border-color:#2563eb;color:#2563eb}',
+	'.run-chk[disabled]{pointer-events:none;opacity:.6}',
 	'.run-gh{width:24px;height:24px;display:inline-block;vertical-align:middle;margin-left:10px;background-color:#8a93a6;transition:background-color .15s,opacity .15s;opacity:.75}',
 	'.run-gh:hover{opacity:1;background-color:#2563eb}',
 	'.run-desc{color:var(--muted-color,#8a93a6);margin:0 0 16px}',
 	'.run-card{background:var(--container-bg-color,#fff);border:1px solid var(--border-color-low,#e5e9f0);border-radius:10px;padding:16px 18px;margin-bottom:14px;box-shadow:none}',
 	'.run-card-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted-color,#8a93a6);margin:0 0 12px}',
 	'.run-card-title::before{content:"";width:4px;height:14px;border-radius:2px;background:#2563eb}',
+	'.run-upd{display:none;align-items:center;gap:12px;flex-wrap:wrap;background:rgba(37,99,235,.07);border:1px solid rgba(37,99,235,.35);border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:12px;line-height:1.6}',
+	'.run-upd.show{display:flex}',
+	'.run-upd b{font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace}',
+	'.run-upd .run-upd-note{color:var(--muted-color,#8a93a6);font-size:12.5px}',
+	'.run-upd .run-btn-mini{border-radius:7px;padding:5px 14px;font-size:12.5px;cursor:pointer;border:1px solid #2563eb;background:#2563eb;color:#fff;font-weight:600}',
+	'.run-upd .run-btn-ghost{border:none;background:transparent;color:var(--muted-color,#8a93a6);font-size:12.5px;cursor:pointer}',
+	'.run-upd .run-btn-ghost:hover{color:var(--text-color,#333)}',
+	'.run-disk{margin:2px 0 12px}',
+	'.run-disk-lab{font-size:12.5px;color:var(--muted-color,#8a93a6);margin-bottom:6px}',
+	'.run-disk-lab b{color:var(--text-color,#333);font-weight:600}',
+	'.run-bar{height:8px;border-radius:4px;background:var(--border-color-high,#dfe3ec);overflow:hidden}',
+	'.run-bar i{display:block;height:100%;border-radius:4px;background:#3fb27f;transition:width .3s,background .3s}',
+	'.run-bar i.y{background:#e0a63c}',
+	'.run-bar i.r{background:#d47c7c}',
 	'.run-dropzone{border:2px dashed var(--border-color-high,#dfe3ec);border-radius:10px;padding:32px 18px;text-align:center;color:var(--muted-color,#8a93a6);cursor:pointer;transition:border-color .15s,background .15s}',
 	'.run-dropzone:hover,.run-dropzone.drag{border-color:#2563eb;background:rgba(37,99,235,.05)}',
 	'.run-dropzone.has-file{border-style:solid;border-color:#16a34a;background:rgba(22,163,74,.05)}',
@@ -149,6 +209,8 @@ var CSS = [
 	'.run-btn.run-btn-primary:hover{background:#1d4fd8;color:#fff}',
 	'.run-btn.run-btn-danger{color:#dc2626;border-color:rgba(220,38,38,.35);margin-left:auto}',
 	'.run-btn.run-btn-danger:hover{background:rgba(220,38,38,.06);border-color:#dc2626;color:#dc2626}',
+	'.run-btn.run-dl{width:100%;justify-content:center;padding:13px 16px;font-size:14px;font-weight:600;border:2px dashed #2563eb;color:#2563eb;background:rgba(37,99,235,.04);border-radius:10px;gap:8px}',
+	'.run-btn.run-dl:hover{background:rgba(37,99,235,.10);border-style:solid;border-color:#2563eb;color:#2563eb}',
 	'.run-btn:disabled{opacity:.45;cursor:not-allowed}',
 	'.run-status{margin-top:12px;font-size:12.5px;color:var(--muted-color,#8a93a6);display:flex;align-items:center;gap:8px;min-height:18px}',
 	'.run-dot{width:8px;height:8px;border-radius:50%;background:var(--muted-color,#8a93a6);flex:none}',
@@ -161,13 +223,16 @@ var CSS = [
 	'.run-log-count{font-size:12px}',
 	'.run-log-clear{border:1px solid var(--border-color-high,#dfe3ec);background:transparent;border-radius:6px;padding:3px 12px;font-size:12px;cursor:pointer;color:var(--muted-color,#8a93a6);text-transform:none}',
 	'.run-log-clear:hover{color:#2563eb;border-color:#2563eb}',
-	'.run-log{background:#16181d;color:#d5dae2;border-radius:8px;padding:14px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;height:360px;min-height:200px;overflow-y:auto;overflow-wrap:break-word;white-space:pre-wrap}',
+	'.run-log{background:#16181d;color:#d5dae2;border-radius:8px;padding:14px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;height:360px;min-height:200px;overflow-y:auto;overflow-wrap:break-word;white-space:pre-wrap;user-select:text;-webkit-user-select:text;cursor:text}',
 	'.run-log div{min-height:1.45em}',
 	'.run-log .tl-err{color:#ff7b72}',
 	'.run-log .tl-warn{color:#e3b341}',
 	'.run-log .tl-ok{color:#6bd18a}',
 	'.run-log .tl-dim{color:#7f8794}',
-	'.run-log .log-empty{color:#7f8794}'
+	'.run-log .log-empty{color:#7f8794}',
+	'.run-log::selection,.run-log *::selection{background:#2563eb;color:#fff}',
+	'.run-spin{width:11px;height:11px;border-radius:50%;border:2px solid rgba(138,147,166,.35);border-top-color:#2563eb;display:inline-block;vertical-align:-1px;margin-right:6px;animation:run-spin .7s linear infinite}',
+	'@keyframes run-spin{to{transform:rotate(360deg)}}'
 ].join('\n');
 
 /* GitHub octicon mark-github, inline data URI */
@@ -186,10 +251,16 @@ var uploadFinish = rpc.declare({
 	params: ['id']
 });
 
+var precheckRun = rpc.declare({
+	object: 'luci-app-run',
+	method: 'precheck',
+	params: ['id']
+});
+
 var runInstaller = rpc.declare({
 	object: 'luci-app-run',
 	method: 'run',
-	params: ['id', 'args']
+	params: ['id', 'args', 'sha256', 'downgrade_ok']
 });
 
 var getStatus = rpc.declare({
@@ -213,6 +284,30 @@ var readLog = rpc.declare({
 	params: ['offset']
 });
 
+var downloadStart = rpc.declare({
+	object: 'luci-app-run',
+	method: 'download_start',
+	params: ['url']
+});
+
+var downloadStatus = rpc.declare({
+	object: 'luci-app-run',
+	method: 'download_status',
+	params: ['id']
+});
+
+var downloadCancel = rpc.declare({
+	object: 'luci-app-run',
+	method: 'download_cancel',
+	params: ['id']
+});
+
+var checkUpdate = rpc.declare({
+	object: 'luci-app-run',
+	method: 'check_update',
+	params: ['force']
+});
+
 var cleanup = rpc.declare({
 	object: 'luci-app-run',
 	method: 'cleanup'
@@ -226,16 +321,16 @@ var downloadRun = rpc.declare({
 
 function formatBytes(size) {
 	if (size >= 1024 * 1024)
-		return '%.1f MiB'.format(size / 1024 / 1024);
+		return '%.1f MB'.format(size / 1024 / 1024);
 
 	if (size >= 1024)
-		return '%.1f KiB'.format(size / 1024);
+		return '%.0f KB'.format(size / 1024);
 
 	return '%d B'.format(size);
 }
 
 function fileExt(name) {
-	var m = name.match(/\.(run|sh|ipk|apk)$/i);
+	var m = name.match(/\.(tar\.gz|tgz|run|sh|ipk|apk|zip)$/i);
 	return m ? m[0].toLowerCase() : null;
 }
 
@@ -369,6 +464,10 @@ function parseAnsiLine(line, startStyle) {
 var RE_ERR = /(error|fatal|fail(ed|ure)?s?\b|cannot|no such|not found|denied|unable to|conflict|corrupt|invalid|broken|错误|失败|无法|不存在|冲突|拒绝)/i;
 var RE_WARN = /(warning|warn\b|deprecated|跳过|警告|注意)/i;
 var RE_OK = /(\bok\b|okay|success\w*|\bdone\b|completed|finished|installed|configured|verified|\[ok\]|完成|成功|✅)/i;
+/* apk 收尾的 "N error; X MiB in Y packages" 摘要行与后端复核纠正标记:
+ * 标记出现后把先前那条摘要降级为黄色,真失败(无标记)保持红色 */
+var RE_ERRCOUNT_SUMMARY = /^\s*\d+\s+errors?\s*;.*\bMiB in\b/i;
+var RE_CORRECTION = /已经安装|already installed|installed DB|纠正为成功/;
 
 function classifyPlainLine(line) {
 	if (RE_ERR.test(line))
@@ -380,6 +479,39 @@ function classifyPlainLine(line) {
 	if (RE_OK.test(line))
 		return 'tl-ok';
 	return '';
+}
+
+var ERROR_I18N = {
+	'Missing filename': 'err_missing_file',
+	'File is larger than 256 MiB': 'err_toobig',
+	'Only .run, .sh, .ipk, .apk, .zip and .tar.gz files are accepted': 'err_fmt',
+	'Only .run, .sh, .zip, .tar.gz, .ipk and .apk files are supported for download': 'only_run',
+	'Unable to create upload directory': 'err_tmp',
+	'Unable to create upload file': 'err_tmp',
+	'Unable to create run directory': 'err_tmp',
+	'Unable to create download directory': 'err_tmp',
+	'Unable to chmod uploaded file': 'err_tmp',
+	'Invalid upload id': 'err_expired',
+	'Unknown upload id': 'err_expired',
+	'Invalid id': 'err_expired',
+	'Unknown download id': 'err_expired',
+	'Missing chunk data': 'err_upload',
+	'Unable to decode upload chunk': 'err_upload',
+	'Uploaded file is empty': 'err_empty',
+	'Upload size mismatch': 'err_mismatch',
+	'Missing URL': 'err_nourl',
+	'Another installer is already running': 'err_busy',
+	'Uploaded file is not executable. Please check file permissions.': 'err_noexec',
+	'Cannot clean up while installer is running': 'err_busy_clean',
+	'Unknown method': 'err_internal'
+};
+
+function friendlyError(msg) {
+	if (!msg)
+		return _('err_internal');
+	if (ERROR_I18N[msg])
+		return _(ERROR_I18N[msg]);
+	return _('操作失败：%s', msg).replace('%s', msg);
 }
 
 function showTipModal(message) {
@@ -468,7 +600,7 @@ return view.extend({
 			document.head.appendChild(ghRule);
 		}
 
-		var fileInput = E('input', { type: 'file', accept: '.run,.sh,.ipk,.apk', style: 'display:none' });
+		var fileInput = E('input', { type: 'file', accept: '.run,.sh,.ipk,.apk,.zip,.tgz,.gz,.tar.gz', style: 'display:none' });
 
 		var dzMain = E('div', { class: 'run-dz-main' }, _('drop_tip'));
 		var dzFile = E('div', { class: 'run-dz-file' });
@@ -502,6 +634,15 @@ return view.extend({
 					self.startRun('');
 			}
 		}, _('execute'));
+
+		var updBanner = E('div', { class: 'run-upd' });
+
+		var diskLab = E('div', { class: 'run-disk-lab' }, '');
+		var diskFill = E('i', {}, '');
+		var diskWrap = E('div', { class: 'run-disk', style: 'display:none' }, [
+			diskLab,
+			E('div', { class: 'run-bar' }, [diskFill])
+		]);
 
 		var dropzone = E('div', {
 			class: 'run-dropzone',
@@ -564,13 +705,22 @@ return view.extend({
 					stText.textContent = _('clean_done');
 				}).catch(function (err) {
 					stDot.className = 'run-dot error';
-					ui.addNotification(null, E('p', [err.message || err]), 'danger');
+					ui.addNotification(null, E('p', [friendlyError(err.message || String(err))]), 'danger');
 				});
 			}
 		}, _('clean_up'));
 
-		var downloadButton = E('button', {
+		var cancelDl = E('button', {
 			class: 'run-btn',
+			style: 'display:none',
+			click: function (ev) {
+				ev.preventDefault();
+				self.cancelDownload();
+			}
+		}, _('cancel_download'));
+
+		var downloadButton = E('button', {
+			class: 'run-btn run-dl',
 			click: function (ev) {
 				ev.preventDefault();
 				if (self.active) {
@@ -580,19 +730,28 @@ return view.extend({
 				self.showInputModal(_('download_run'), _('download_url'), _('download_note'), function (value) {
 					var url = value.trim();
 					var filename = url.split('/').pop().split('?')[0];
-					if (!filename.match(/\.run($|\?)/i)) {
+					if (!filename.match(/\.(tar\.gz|tgz|run|sh|zip|ipk|apk)($|\?)/i)) {
 						showTipModal(_('only_run'));
+						return;
+					}
+					/* GitHub links are often slow in mainland China: offer a proxy prefix */
+					if (/^(https?:\/\/)?(raw\.githubusercontent\.com|github\.com)\//i.test(url)) {
+						self.offerGithubAccelerated(url);
 						return;
 					}
 					self.clearLogView(log);
 					self.startDownload(url);
 				});
 			}
-		}, _('download_run'));
+		}, '⬇  ' + _('download_run'));
 
 		self.els = {
 			dropzone: dropzone,
 			dzMain: dzMain,
+			diskWrap: diskWrap,
+			diskLab: diskLab,
+			diskFill: diskFill,
+			updBanner: updBanner,
 			dzFile: dzFile,
 			progress: progress,
 			progressFill: progressFill,
@@ -600,10 +759,23 @@ return view.extend({
 			stDot: stDot,
 			stText: stText,
 			retryButton: retryButton,
+			cancelDl: cancelDl,
 			log: log,
 			logCount: logCount,
 			follow: follow
 		};
+
+		if (status && status.disk_total_kb)
+			self.updateDisk(status.disk_total_kb, status.disk_avail_kb);
+
+		checkUpdate(0).then(function (r) {
+			if (!r || r.error || !r.has_update)
+				return;
+			var skipKey = 'luci-app-run-skip';
+			if (localStorage.getItem(skipKey) === r.latest)
+				return;
+			self.showUpgradeBanner(r);
+		}).catch(function () { });
 
 		if (this.active)
 			this.startTimer();
@@ -614,10 +786,40 @@ return view.extend({
 		if (!self.appVersion)
 			verEl.style.display = 'none';
 
+		var chkBtn = E('button', { class: 'run-chk' }, _('chk_update'));
+		chkBtn.addEventListener('click', function (ev) {
+			ev.preventDefault();
+			chkBtn.setAttribute('disabled', '');
+			chkBtn.innerHTML = '';
+			chkBtn.appendChild(E('span', { class: 'run-spin' }));
+			chkBtn.appendChild(document.createTextNode(_('chk_busy')));
+			checkUpdate(1).then(function (r) {
+				chkBtn.removeAttribute('disabled');
+				chkBtn.textContent = _('chk_update');
+				if (!r || r.error) {
+					showTipModal(_('chk_fail'));
+					return;
+				}
+				if (r.has_update) {
+					/* 主动检查视为用户意愿,无视"不再提醒"记录 */
+					self.showUpgradeBanner(r);
+				} else {
+					if (self.els && self.els.updBanner)
+						self.els.updBanner.classList.remove('show');
+					showTipModal(_('chk_latest', r.current || self.appVersion || ''));
+				}
+			}).catch(function () {
+				chkBtn.removeAttribute('disabled');
+				chkBtn.textContent = _('chk_update');
+				showTipModal(_('chk_fail'));
+			});
+		});
+
 		return E('div', { class: 'cbi-map run-page' }, [
 			E('h2', {}, [
 				_('title'),
 				verEl,
+				chkBtn,
 				E('a', {
 					class: 'run-gh',
 					href: PROJECT_URL,
@@ -626,15 +828,16 @@ return view.extend({
 					title: _('gh_home')
 				})
 			]),
-			E('div', { class: 'cbi-map-descr run-desc' }, _('desc')),
-
 			E('div', { class: 'run-card' }, [
 				E('div', { class: 'run-card-title' }, _('upload_title')),
+				updBanner,
+				diskWrap,
 				dropzone,
 				progress,
 				progressMeta,
 				E('div', { class: 'run-btns' }, [
 					downloadButton,
+					cancelDl,
 					cleanButton
 				]),
 				E('div', { class: 'run-status' }, [stDot, stText]),
@@ -647,6 +850,13 @@ return view.extend({
 					E('div', { class: 'run-log-tools' }, [
 						logCount,
 						E('label', {}, [follow, _('follow_log')]),
+						E('button', {
+							class: 'run-log-clear',
+							click: function (ev) {
+								ev.preventDefault();
+								self.copyLog(log, ev.target);
+							}
+						}, _('copy_log')),
 						E('button', {
 							class: 'run-log-clear',
 							click: function (ev) {
@@ -678,6 +888,135 @@ return view.extend({
 		this.currentFileType = null;
 		this.currentFileName = null;
 		this.logOffset = 0;
+	},
+
+	askDowngrade: function (pc, args) {
+		var self = this;
+		var els = this.els;
+		var body = pc.self ? _('dg_self', pc.pkg, pc.installed, pc.incoming) : _('dg_other', pc.pkg, pc.installed, pc.incoming);
+		ui.showModal(_('tip_title'), [
+			E('p', { style: 'margin:4px 0 10px;line-height:1.75;white-space:pre-line' }, [body]),
+			E('div', { class: 'right' }, [
+				E('button', { class: 'cbi-button', click: function (e) { e.stopPropagation(); ui.hideModal(); } }, _('cancel')),
+				E('button', {
+					class: 'cbi-button cbi-button-negative',
+					click: function (e) {
+						e.stopPropagation();
+						ui.hideModal();
+						self.downgradeOk = '1';
+						self.downgrading = true;
+						self.active = true;
+						els.dzMain.textContent = _('drop_uploading');
+						els.stText.textContent = _('starting');
+						els.stDot.className = 'run-dot';
+						runInstaller(self.currentUploadId, args || '', self.upgradeSha || '', '1').then(function (res) {
+							self.downgradeOk = '';
+							if (res && res.error) throw new Error(res.error);
+							self.logOffset = 0;
+							self.prevRunning = true;
+							els.dzMain.textContent = _('running');
+							els.stDot.className = 'run-dot running';
+							if (self.currentFileType === '.sh' || self.currentFileType === '.run' || self.currentFileType === '.zip' || self.currentFileType === '.tar.gz' || self.currentFileType === '.tgz')
+								self.autoCleanType = self.currentFileType;
+							els.stText.textContent = _('started', res.pid);
+							self.startTimer();
+						}).catch(function (err) {
+							self.downgradeOk = '';
+							self.active = false;
+							self.showRetry();
+							els.stDot.className = 'run-dot error';
+							ui.addNotification(null, E('p', [friendlyError(err.message || String(err))]), 'danger');
+						});
+					}
+				}, _('dg_confirm'))
+			])
+		]);
+	},
+
+	showUpgradeBanner: function (r) {
+		var self = this;
+		var els = this.els;
+		if (!els || !els.updBanner)
+			return;
+		var b = els.updBanner;
+		b.innerHTML = '';
+		var t = _('upd_found').split(/%s/);
+		b.appendChild(document.createTextNode(t[0] || ''));
+		b.appendChild(E('b', {}, r.latest));
+		b.appendChild(document.createTextNode((t[1] || '') + ' '));
+		b.appendChild(E('b', {}, r.current || ''));
+		if (r.note)
+			b.appendChild(E('span', { class: 'run-upd-note' }, '· ' + r.note));
+		b.appendChild(E('span', { style: 'flex:1' }));
+		b.appendChild(E('button', {
+			class: 'run-btn-mini',
+			click: function (ev) {
+				ev.preventDefault();
+				ui.showModal(_('tip_title'), [
+					E('p', { style: 'margin:4px 0 18px;line-height:1.75;white-space:pre-line' },
+						_('upd_confirm', r.latest, r.current || '')),
+					E('div', { class: 'right' }, [
+						E('button', { class: 'cbi-button', click: function (e) { e.stopPropagation(); ui.hideModal(); } }, _('cancel')),
+						E('button', {
+							class: 'cbi-button cbi-button-apply',
+							click: function (e) {
+								e.stopPropagation();
+								ui.hideModal();
+								var url = self.capabilities && self.capabilities.apk ? r.url_apk : r.url_ipk;
+								if (!url) {
+									showTipModal(_('upd_fail'));
+									return;
+								}
+								self.upgrading = true;
+								self.upgradeSha = (self.capabilities && self.capabilities.apk) ? (r.sha256_apk || '') : (r.sha256_ipk || '');
+								self.startDownload(url);
+							}
+						}, _('upd_now'))
+					])
+				]);
+			}
+		}, _('upd_now')));
+		b.appendChild(E('button', {
+			class: 'run-btn-ghost',
+			click: function (ev) {
+				ev.preventDefault();
+				localStorage.setItem('luci-app-run-skip', r.latest);
+				b.classList.remove('show');
+			}
+		}, _('upd_skip')));
+		b.classList.add('show');
+	},
+
+	fmtKB: function (kb) {
+		if (kb >= 1048576)
+			return (kb / 1048576).toFixed(2) + ' GB';
+		if (kb >= 1024)
+			return Math.round(kb / 1024) + ' MB';
+		return kb + ' KB';
+	},
+
+	updateDisk: function (totalKb, availKb) {
+		var els = this.els;
+		if (!els || !totalKb || totalKb <= 0 || availKb < 0)
+			return;
+		var usedKb = totalKb - availKb;
+		var pct = Math.round(usedKb / totalKb * 100);
+		/* 小闪存友好:剩余 <40MB 柔和红, <=100MB 黄, 其余绿 */
+		var cls = availKb < 40960 ? 'r' : (availKb <= 102400 ? 'y' : '');
+		els.diskWrap.style.display = '';
+		els.diskLab.innerHTML = '';
+		var parts = _('disk_line').split(/%s/);
+		els.diskLab.appendChild(document.createTextNode(parts[0]));
+		els.diskLab.appendChild(E('b', {}, pct + '%'));
+		els.diskLab.appendChild(document.createTextNode(parts[1]));
+		els.diskLab.appendChild(E('b', {}, this.fmtKB(usedKb)));
+		els.diskLab.appendChild(document.createTextNode(parts[2]));
+		els.diskLab.appendChild(E('b', {}, this.fmtKB(totalKb)));
+		els.diskLab.appendChild(document.createTextNode(parts[3]));
+		els.diskLab.appendChild(E('b', {}, this.fmtKB(availKb)));
+		els.diskLab.appendChild(document.createTextNode(parts[4] || ''));
+		els.diskFill.style.width = Math.max(2, Math.min(100, pct)) + '%';
+		els.diskFill.className = cls;
 	},
 
 	/* fast log streaming: L.Poll ticks at 5s granularity, so drive our own timer */
@@ -813,7 +1152,7 @@ return view.extend({
 			els.stDot.className = 'run-dot error';
 			els.stText.textContent = _('upload_failed');
 			if (err && err.message)
-				ui.addNotification(null, E('p', [err.message]), 'danger');
+				ui.addNotification(null, E('p', [friendlyError(err.message)]), 'danger');
 		});
 	},
 
@@ -846,19 +1185,25 @@ return view.extend({
 				els.progressMeta.children[1].textContent = '100%';
 
 				var done = function () {
+					els.progressFill.style.transition = 'width .7s cubic-bezier(.33,0,.2,1)';
+					els.progressFill.style.width = '100%';
+					els.progressMeta.children[1].textContent = '100%';
 					els.dropzone.classList.add('has-file');
 					els.dzFile.innerHTML = '';
 					els.dzFile.appendChild(E('span', { class: 'run-file-chip' }, [
 						file.name,
 						E('span', { class: 'ext' }, formatBytes(file.size) + ' · ' + ext)
 					]));
-					els.progress.style.display = 'none';
-					els.progressMeta.style.display = 'none';
 					els.stDot.className = 'run-dot done';
 					els.stText.textContent = _('upload_done', file.name, formatBytes(file.size));
 
-					/* auto-run; .sh gets one (enter-through) args prompt */
-					self.clearLogView(els.log);
+					/* auto-run after the bar's closing animation lands */
+					setTimeout(function () {
+						els.progressFill.style.transition = '';
+						els.progress.style.display = 'none';
+						els.progressMeta.style.display = 'none';
+						els.dzMain.textContent = _('drop_uploading');
+						self.clearLogView(els.log);
 					if (ext === '.sh') {
 						self.showInputModal(_('script_args'), _('args_hint'), _('args_note'),
 							function (v) { self.startRun(v.trim()); },
@@ -866,6 +1211,7 @@ return view.extend({
 					} else {
 						self.startRun('');
 					}
+					}, 850);
 					resolve();
 				};
 
@@ -894,12 +1240,41 @@ return view.extend({
 
 		this.active = true;
 		this.autoCleanType = null;
+		this.downgrading = false;
 		els.retryButton.style.display = 'none';
 		els.dzMain.textContent = _('drop_uploading');
-		els.stText.textContent = _('starting');
+		els.stText.textContent = _('prechecking');
 		els.stDot.className = 'run-dot';
 
-		return runInstaller(this.currentUploadId, args || '').then(function (res) {
+		/* 安装前预检:run/zip 内容与系统包管理器不匹配时,在安装开始前就弹窗拦截 */
+		return precheckRun(this.currentUploadId).then(function (pc) {
+			if (pc && !pc.error && pc.compatible === 0) {
+				self.active = false;
+				els.dzMain.textContent = _('drop_tip');
+				els.stText.textContent = _('ready');
+				els.stDot.className = 'run-dot';
+				showTipModal(_('precheck_' + (pc.reason || 'no_packages')));
+				return;
+			}
+			/* 预检通过或预检本身异常(放行不误杀) */
+			els.stText.textContent = _('starting');
+			/* 载荷含 luci-app-run 自身(含降级/升级) -> 完成后走 3.2s 自动刷新 */
+			if (pc && !pc.error && pc.self)
+				self.upgrading = true;
+			if (pc && !pc.error && pc.downgrade) {
+				self.active = false;
+				els.dzMain.textContent = _('drop_tip');
+				els.stDot.className = 'run-dot';
+				els.stText.textContent = _('ready');
+				if (pc.blocked) { showTipModal(_('dg_blocked', pc.incoming || '')); return; }
+				self.askDowngrade(pc, args || '');
+				return;
+			}
+			return runInstaller(self.currentUploadId, args || '', self.upgradeSha || '', self.downgradeOk || '');
+		}).then(function (res) {
+			/* 预检拦截/降级询问分支会提前 return,这里必须判空防止读 undefined.pid */
+			if (!res)
+				return;
 			if (res && res.error) {
 				if (res.error === 'ERR_NO_OPKG') {
 					self.active = false;
@@ -909,10 +1284,44 @@ return view.extend({
 					self.active = false;
 					showTipModal(_('err_no_apk'));
 					return;
+				} else if (res.error === 'ERR_DOWNGRADE_CONFIRM') {
+					self.active = false;
+					els.dzMain.textContent = _('drop_tip');
+					els.stText.textContent = _('ready');
+					els.stDot.className = 'run-dot';
+					precheckRun(self.currentUploadId).then(function (pc2) {
+						if (pc2 && pc2.blocked) showTipModal(_('dg_blocked', pc2.incoming || ''));
+						else if (pc2 && pc2.downgrade) self.askDowngrade(pc2, args || '');
+						else showTipModal(_('dg_generic_confirm'));
+					}).catch(function () { showTipModal(_('dg_generic_confirm')); });
+					return;
+				} else if (res.error === 'ERR_CHECKSUM') {
+					self.active = false;
+					self.upgrading = false;
+					self.upgradeSha = null;
+					self.downgrading = false;
+					showTipModal(_('err_checksum'));
+					return;
 				} else if (res.error === 'ERR_ANDROID_APK') {
 					self.active = false;
 					showTipModal(_('err_android_apk'));
 					return;
+				}
+				/* 后端兜底拦截 → 统一用"温馨提示"弹窗展示(与前端预检同款文案) */
+				var _gate = {
+					'This installer is for OpenWrt 25.x': 'precheck_apk_on_opkg',
+					'This installer is for OpenWrt 24.x': 'precheck_ipk_on_apk',
+					'No .ipk or .apk packages were found': 'precheck_no_packages'
+				};
+				for (var _g in _gate) {
+					if (res.error.indexOf(_g) === 0) {
+						self.active = false;
+						els.dzMain.textContent = _('drop_tip');
+						els.stText.textContent = _('ready');
+						els.stDot.className = 'run-dot';
+						showTipModal(_(_gate[_g]));
+						return;
+					}
 				}
 				throw new Error(res.error);
 			}
@@ -921,7 +1330,7 @@ return view.extend({
 			self.prevRunning = true;
 			els.dzMain.textContent = _('running');
 			els.stDot.className = 'run-dot running';
-			if (self.currentFileType === '.sh' || self.currentFileType === '.run')
+			if (self.currentFileType === '.sh' || self.currentFileType === '.run' || self.currentFileType === '.zip' || self.currentFileType === '.tar.gz' || self.currentFileType === '.tgz')
 				self.autoCleanType = self.currentFileType;
 			els.stText.textContent = _('started', res.pid);
 			self.startTimer();
@@ -929,7 +1338,11 @@ return view.extend({
 			self.active = false;
 			self.showRetry();
 			els.stDot.className = 'run-dot error';
-			ui.addNotification(null, E('p', [err.message || err]), 'danger');
+			if (err && err.message === 'Another installer is already running') {
+				showTipModal(_('err_busy'));
+				return;
+			}
+			ui.addNotification(null, E('p', [friendlyError(err.message || String(err))]), 'danger');
 		});
 	},
 
@@ -937,25 +1350,120 @@ return view.extend({
 		var self = this;
 		var els = this.els;
 
-		this.active = true;
-		this.prevRunning = false;
-		this.autoCleanType = null;
-		els.stText.textContent = _('downloading');
-		els.stDot.className = 'run-dot';
+		els.stDot.className = 'run-dot running';
+		els.stText.textContent = _('download_starting');
+		els.progress.style.display = 'block';
+		els.progressFill.style.width = '0%';
+		els.progressFill.style.opacity = '1';
+		els.progressMeta.style.display = 'flex';
+		els.progressMeta.children[0].textContent = '';
+		els.progressMeta.children[1].textContent = '0%';
+		els.cancelDl.style.display = '';
+		this.dlId = null;
 
-		return downloadRun(url).then(function (res) {
+		return downloadStart(url).then(function (res) {
 			if (res && res.error)
 				throw new Error(res.error);
 
-			self.logOffset = 0;
-			self.prevRunning = true;
-			els.stDot.className = 'run-dot running';
-			els.stText.textContent = _('started', res.pid);
-			self.startTimer();
+			var id = res.id;
+			var base = res.total || 0;
+			self.dlId = id;
+			els.progressMeta.children[0].textContent = res.filename || '';
+
+			self.dlTimer = setInterval(function () {
+				downloadStatus(id).then(function (s) {
+					if (!s || s.error) return;
+
+					var size = s.size || 0;
+					var tot = s.total || base || 0;
+					var shown;
+
+					if (tot > 0) {
+						var pct = Math.min(99, Math.floor(size * 100 / tot));
+						els.progressFill.style.width = pct + '%';
+						shown = pct + '%';
+						els.progressMeta.children[1].textContent = shown + ' · ' + formatBytes(size);
+					} else {
+						els.progressFill.style.width = '100%';
+						els.progressFill.style.opacity = '.45';
+						shown = formatBytes(size);
+						els.progressMeta.children[1].textContent = shown;
+					}
+					els.stText.textContent = _('downloading_pct', res.filename || '', shown);
+
+					if (s.state === 'done') {
+						clearInterval(self.dlTimer);
+						self.dlTimer = null;
+						els.cancelDl.style.display = 'none';
+						/* 拉满动画:无论还剩多少,统一用一段补间收尾,给足仪式感 */
+						els.progressFill.style.transition = 'width .7s cubic-bezier(.33,0,.2,1)';
+						els.progressFill.style.width = '100%';
+						els.progressFill.style.opacity = '1';
+						els.progressMeta.children[1].textContent = '100%';
+						els.stText.textContent = _('download_done_run');
+
+						setTimeout(function () {
+							els.progressFill.style.transition = '';
+							els.progress.style.display = 'none';
+							els.progressMeta.style.display = 'none';
+							self.currentUploadId = id;
+							self.currentFileName = res.filename;
+							self.currentFileType = fileExt(res.filename || 'x.run') || '.run';
+							self.clearLogView(els.log);
+							self.startRun('');
+						}, 850);
+					} else if (s.state === 'failed') {
+						clearInterval(self.dlTimer);
+						self.dlTimer = null;
+						els.cancelDl.style.display = 'none';
+						els.progress.style.display = 'none';
+						els.progressMeta.style.display = 'none';
+						els.stDot.className = 'run-dot error';
+						els.stText.textContent = _('download_failed_short');
+					}
+				}).catch(function () { });
+			}, 500);
 		}).catch(function (err) {
-			self.active = false;
+			if (self.dlTimer) {
+				clearInterval(self.dlTimer);
+				self.dlTimer = null;
+			}
+			els.cancelDl.style.display = 'none';
+			els.progress.style.display = 'none';
+			els.progressFill.style.opacity = '1';
 			els.stDot.className = 'run-dot error';
-			ui.addNotification(null, E('p', [err.message || err]), 'danger');
+			if (err && err.message === 'Another installer is already running') {
+				els.stText.textContent = _('err_busy_short');
+				showTipModal(_('err_busy'));
+				return;
+			}
+			els.stText.textContent = _('download_failed_short');
+			if (err && err.message)
+				ui.addNotification(null, E('p', [friendlyError(err.message)]), 'danger');
+		});
+	},
+
+	cancelDownload: function () {
+		var self = this;
+		var els = this.els;
+
+		if (this.dlTimer) {
+			clearInterval(this.dlTimer);
+			this.dlTimer = null;
+		}
+
+		return downloadCancel(this.dlId || 'none').then(function () {
+			els.cancelDl.style.display = 'none';
+			els.progress.style.display = 'none';
+			els.progressMeta.style.display = 'none';
+			els.progressFill.style.width = '0%';
+			els.progressFill.style.opacity = '1';
+			els.stDot.className = 'run-dot';
+			els.stText.textContent = _('download_cancelled');
+		}).catch(function () {
+			els.cancelDl.style.display = 'none';
+			els.progress.style.display = 'none';
+			els.progressMeta.style.display = 'none';
 		});
 	},
 
@@ -1007,6 +1515,60 @@ return view.extend({
 		}
 	},
 
+	/* -------- copy log (clipboard with http fallback) -------- */
+	copyLog: function (log, btn) {
+		var text = log.innerText;
+		var flash = function () {
+			btn.textContent = _('copied');
+			setTimeout(function () { btn.textContent = _('copy_log'); }, 1500);
+		};
+		var legacy = function () {
+			var ta = E('textarea', { style: 'position:fixed;top:-9999px;opacity:0' });
+			ta.value = text;
+			document.body.appendChild(ta);
+			ta.select();
+			try {
+				document.execCommand('copy');
+				flash();
+			} catch (e) { }
+			document.body.removeChild(ta);
+		};
+		if (navigator.clipboard && window.isSecureContext)
+			navigator.clipboard.writeText(text).then(flash, legacy);
+		else
+			legacy();
+	},
+
+	/* -------- GitHub download: offer accelerated prefix -------- */
+	offerGithubAccelerated: function (url) {
+		var self = this;
+		var els = this.els;
+
+		ui.showModal(_('tip_title'), [
+			E('p', { style: 'margin:4px 0 18px;line-height:1.75;white-space:pre-line' }, [_('gh_slow_hint')]),
+			E('div', { class: 'right' }, [
+				E('button', {
+					class: 'cbi-button',
+					click: function (ev) {
+						ev.stopPropagation();
+						ui.hideModal();
+						self.clearLogView(els.log);
+						self.startDownload(url);
+					}
+				}, _('download_direct')),
+				E('button', {
+					class: 'cbi-button cbi-button-apply',
+					click: function (ev) {
+						ev.stopPropagation();
+						ui.hideModal();
+						self.clearLogView(els.log);
+						self.startDownload('https://gh-proxy.com/' + url);
+					}
+				}, _('download_accelerated'))
+			])
+		]);
+	},
+
 	/* -------- log rendering engine --------
 	 * 1) \r terminal semantics: carriage return overwrites current line
 	 *    (curl/wget progress bars no longer produce garbage output)
@@ -1020,6 +1582,7 @@ return view.extend({
 		this.logStyle = { fg: null, bg: null, bold: false, ul: false, rev: false };
 		this.logTailEl = null;
 		this.logLines = 0;
+		this.lastExit = null;
 	},
 
 	isLogAtBottom: function (log) {
@@ -1062,6 +1625,15 @@ return view.extend({
 				div.appendChild(document.createTextNode(p.t));
 			}
 		}
+
+		if (RE_ERRCOUNT_SUMMARY.test(line)) {
+			this.lastErrSummaryEl = div;
+		} else if (RE_CORRECTION.test(line) && this.lastErrSummaryEl) {
+			this.lastErrSummaryEl.className = 'tl-warn';
+			this.lastErrSummaryEl.appendChild(E('span', { class: 'tl-dim' }, _('corrected_note')));
+			this.lastErrSummaryEl = null;
+		}
+
 		return { div: div, style: res.style };
 	},
 
@@ -1069,6 +1641,9 @@ return view.extend({
 		var stick = this.isLogAtBottom(log);
 		var buf = this.logLineBuf;
 		var i = 0;
+		var em = raw.match(/exited with status (\d+)/);
+		if (em)
+			this.lastExit = em[1];
 
 		if (log.firstChild && log.firstChild.classList &&
 				log.firstChild.classList.contains('log-empty'))
@@ -1135,8 +1710,14 @@ return view.extend({
 		return readLog(this.logOffset).then(function (res) {
 			if (!res || res.error) return;
 
+			if (res.disk_total_kb)
+				self.updateDisk(res.disk_total_kb, res.disk_avail_kb);
+
 			if (res.data)
 				self.appendLogData(els.log, els.logCount, els.follow, res.data);
+			else if (res.offset === self.logOffset && !res.running && self.prevRunning) {
+				/* no new data; fall through to finish handling below */
+			}
 
 			self.logOffset = res.offset || self.logOffset;
 
@@ -1149,8 +1730,35 @@ return view.extend({
 				self.prevRunning = false;
 				self.active = false;
 				self.stopTimer();
-				self.appendLogData(els.log, els.logCount, els.follow,
-					'\n' + _('done_marker') + '\n');
+				var _ok = !self.lastExit || self.lastExit === '0';
+				/* 最终成功时,把过程中被标红的行降级为黄色警告,避免"看着失败其实成功" */
+				if (_ok) {
+					var _errs = els.log.querySelectorAll('.tl-err');
+					for (var _ei = 0; _ei < _errs.length; _ei++)
+						_errs[_ei].className = 'tl-warn';
+				}
+				var marker = _ok ? _('done_marker') : _('fail_marker', self.lastExit);
+				self.appendLogData(els.log, els.logCount, els.follow, '\n' + marker + '\n');
+				self.lastExit = null;
+
+				if (self.upgrading) {
+					var _wasdg = self.downgrading;
+					self.upgrading = false;
+					self.upgradeSha = null;
+					self.downgrading = false;
+					if (_ok) {
+						/* 版本真实变化才提示+自动刷新;同版本重装安静完成,不打扰用户 */
+						getVersion().then(function (v) {
+							var _nv = (v && v.version && v.version !== 'unknown') ? v.version : '';
+							if (_nv && self.appVersion && _nv !== self.appVersion) {
+								showTipModal(_wasdg ? _('dg_done') : _('upd_done'));
+								setTimeout(function () { window.location.reload(); }, 3200);
+							}
+						}).catch(function () {});
+					} else {
+						showTipModal(_('upd_fail'));
+					}
+				}
 
 				if (self.autoCleanType) {
 					self.autoCleanType = null;
